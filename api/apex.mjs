@@ -12,6 +12,12 @@ export default function handler(request) {
   }
   const pathname = url.pathname;
   // Hosted account headers are not trusted on this deployment.
-  const env = {...process.env, APEX_AI_FORWARD_SITE_ACCOUNT: '0'};
-  return isAIPath(pathname) ? proxyAI(request, env) : api(request, env);
+  if (isAIPath(pathname)) {
+    return proxyAI(request, {
+      APEX_AI_URL: process.env.APEX_AI_URL,
+      APEX_AI_GATEWAY_TOKEN: process.env.APEX_AI_GATEWAY_TOKEN,
+      APEX_AI_FORWARD_SITE_ACCOUNT: '0',
+    });
+  }
+  return api(request, process.env);
 }

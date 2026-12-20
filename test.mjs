@@ -201,6 +201,23 @@ test('Anonymous and other signed-in visitors cannot call the official FRED API e
  }finally{globalThis.fetch=original}
 });
 
+test('AI proxy refuses redirects without forwarding the gateway credential', async () => {
+  const {proxyAI} = await import('./src/ai-proxy.mjs');
+  let forwarded;
+  const response = await proxyAI(new Request('https://apex.example/api/v1/ai/capabilities'), {
+    APEX_AI_URL: 'https://backend.example',
+    APEX_AI_GATEWAY_TOKEN: 'test-token',
+  }, async (url, options) => {
+    forwarded = {url, options};
+    return Response.redirect('https://other.example/', 307);
+  });
+  assert.equal(forwarded.url.origin, 'https://backend.example');
+  assert.equal(forwarded.options.redirect, 'manual');
+  assert.equal(forwarded.options.headers.get('X-APEX-Gateway-Token'), 'test-token');
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('location'), null);
+});
+
 test('AI research resolves gold and silver names without changing the submitted question', async () => {
   const {proxyAI} = await import('./src/ai-proxy.mjs');
   const original = 'compare recent returns of gold and silver';

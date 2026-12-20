@@ -42,7 +42,7 @@ export async function proxyAI(request, env, fetchUpstream = fetch) {
   try {
     const target = new URL(url.pathname + url.search, env.APEX_AI_URL);
     if (!['http:', 'https:'].includes(target.protocol)) return unavailable();
-    const options = {method: request.method, headers, signal: request.signal, redirect: 'error'};
+    const options = {method: request.method, headers, signal: request.signal, redirect: 'manual'};
     let body = request.body;
     if (request.method === 'POST' && url.pathname === aiPrefix + 'executions'
         && request.headers.get('content-type')?.includes('application/json')) {
@@ -52,6 +52,9 @@ export async function proxyAI(request, env, fetchUpstream = fetch) {
     }
     if (body) Object.assign(options, {body, duplex: 'half'});
     const upstream = await fetchUpstream(target, options);
+    if (upstream.type === 'opaqueredirect' || [301, 302, 303, 307, 308].includes(upstream.status)) {
+      return unavailable();
+    }
     const output = new Headers({'cache-control': 'no-store, no-transform'});
     for (const name of responseHeaders) {
       if (upstream.headers.has(name)) output.set(name, upstream.headers.get(name));
