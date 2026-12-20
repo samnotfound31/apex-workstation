@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APEX WORKSTATION | Market Intelligence</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  
+
+  
+
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); border-radius: 9999px; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Smooth continuous Global Feeds Marquee */
+    @keyframes marqueeScroll {
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-50%); }
+    }
+    .marquee-track {
+      display: flex;
+      width: max-content;
+      animation: marqueeScroll 85s linear infinite;
+    }
+    .marquee-track:hover { animation-play-state: paused; }
+
+    /* Gentle tick flash */
+    @keyframes flashGreen {
+      0% { background-color: rgba(16, 185, 129, 0.22); }
+      100% { background-color: transparent; }
+    }
+    @keyframes flashRed {
+      0% { background-color: rgba(244, 63, 94, 0.22); }
+      100% { background-color: transparent; }
+    }
+    .flash-up { animation: flashGreen 0.75s ease-out; }
+    .flash-down { animation: flashRed 0.75s ease-out; }
+
+    .copilot-btn-glow {
+      background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 60%, #9333EA 100%);
+      box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);
+    }
+    .copilot-btn-glow:hover {
+      box-shadow: 0 6px 20px rgba(124, 58, 237, 0.55);
+      filter: brightness(1.06);
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-[#070B14] dark:text-slate-100 min-h-screen flex flex-col select-none transition-colors duration-200">
+
+  <!-- ======================================================================= -->
+  <!-- 1. TOP SCROLLING TICKER ('Global feeds' + 'Simulated tick engine')      -->
+  <!-- ======================================================================= -->
+  <div class="h-7 bg-white dark:bg-[#05080F] border-b border-slate-200 dark:border-slate-800/90 flex items-center overflow-hidden shrink-0 z-30">
+    <div class="h-full px-3 bg-slate-100 dark:bg-[#0B101D] border-r border-slate-200 dark:border-slate-800 flex items-center gap-1.5 shrink-0 z-10">
+      <span class="text-[11px] font-bold text-slate-600 dark:text-slate-300">Global feeds</span>
+    </div>
+
+    <div class="overflow-hidden flex-1 relative">
+      <div id="globalFeedsMarquee" class="marquee-track items-center gap-4 px-3 text-[11px] tabular-nums">
+        <!-- Populated dynamically -->
+      </div>
+    </div>
+
+    <div class="h-full px-3 bg-emerald-50 dark:bg-emerald-950/50 border-l border-slate-200 dark:border-slate-800 flex items-center gap-1.5 shrink-0 z-10">
+      <span class="w-2 h-2 rounded-full bg-slate-400"></span>
+      <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400"><span id="feedStatus">Connecting to market data</span></span>
+    </div>
+  </div>
+
+  <!-- ======================================================================= -->
+  <!-- 2. HEADER BAR: BRAND, LIVE ACCOUNT TELEMETRY & ACTION CONTROLS          -->
+  <!-- ======================================================================= -->
+  <header class="bg-white dark:bg-[#0B101D] border-b border-slate-200 dark:border-slate-800 px-3.5 py-2 shrink-0 z-30">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+
+      <!-- Left: Brand Logo + Live Account Telemetry -->
+      <div class="flex flex-wrap items-center gap-4">
+        <div class="flex items-center gap-2.5 pr-3 border-r border-slate-200 dark:border-slate-800">
+          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 via-indigo-600 to-cyan-500 flex items-center justify-center shadow-sm">
+            <span aria-hidden="true" style="color:white;font-size:21px">▤</span>
+          </div>
+          <div class="leading-tight">
+            <span class="font-extrabold text-xs tracking-wider text-slate-900 dark:text-white block">APEX WORKSTATION</span>
+            <span class="text-[10px] text-slate-500 dark:text-slate-400 block">Market research</span>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4 text-xs">
+          <div><span class="text-slate-500 block">Quotes loaded</span><strong id="quoteCount">0</strong></div>
+          <div><span class="text-slate-500 block">Data mode</span><strong>Provider snapshots</strong></div>
+          <div><span class="text-slate-500 block">Last refresh (local)</span><strong id="lastRefresh">—</strong></div>
+        </div>
+      </div>
+      <!-- Right: Dark/Light Mode Toggle, Live News Wire & Ask AI Copilot -->
+      <div class="flex items-center gap-2">
+        <button onclick="toggleThemeMode()" id="themeToggleBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold transition">
+          <i id="themeIcon" data-lucide="moon" class="w-3.5 h-3.5 text-indigo-500"></i>
+          <span id="themeLabel">Light mode</span>
+        </button>
+
+        <button onclick="toggleNewsDrawer()" class="relative flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 text-xs font-semibold transition shadow-2xs">
+          
+          <span>Financial news</span>
+          <span id="newsPulseBadge" class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-rose-500 text-white animate-pulse">—</span>
+        </button>
+
+        <button id="openResearch" class="copilot-btn-glow flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white transition">
+          
+          <span>AI Research</span>
+        </button>
+      </div>
+
+    </div>
+  </header>
+
+  <!-- ======================================================================= -->
+  <!-- 3. ASSET CLASS NAVIGATION TABS & DMA ROUTER STATUS BAR                  -->
+  <!-- ======================================================================= -->
+  <div class="bg-slate-100/80 dark:bg-[#090D18] border-b border-slate-200 dark:border-slate-800 px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <!-- Primary Asset Class Tabs -->
+    <nav id="assetCategoryTabs" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+      <button id="personalWatchTab" class="personal-watch-tab" aria-pressed="false">★ Personal Watchlist <span id="watchTabCount">0</span></button>
+      <button data-cat="commodities" class="cat-tab px-3 py-1 rounded-md text-xs font-bold bg-indigo-600 text-white shadow-2xs transition whitespace-nowrap">
+        Commodities (NYMEX/COMEX)
+      </button>
+      <button data-cat="equities" class="cat-tab px-3 py-1 rounded-md text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap">
+        Global equities & tech
+      </button>
+      <button data-cat="indices" class="cat-tab px-3 py-1 rounded-md text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap">
+        World indices & exchanges
+      </button>
+      <button data-cat="crypto" class="cat-tab px-3 py-1 rounded-md text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap">
+        Crypto
+      </button>
+      <button data-cat="forex" class="cat-tab px-3 py-1 rounded-md text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition whitespace-nowrap">
+        Forex & Bonds
+      </button>
+    </nav>
+
+    <!-- DMA Router & UTC Clock -->
+    <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+      <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+      <span>Research mode · UTC time: <strong id="utcClock" class="text-slate-700 dark:text-slate-200">—</strong></span>
+    </div>
+  </div>
+
+  <!-- ======================================================================= -->
+  <!-- 5-CARD HORIZONTAL ASSET CLASS SUMMARY STRIP                             -->
+  <!-- ======================================================================= -->
+  <div id="summaryCardsStrip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 px-3 pt-2 shrink-0">
+    <!-- Populated dynamically -->
+  </div>
+
+  <!-- ======================================================================= -->
+  <!-- MAIN WORKSPACE: LEFT WATCHLIST + RIGHT (NEWS-DRIVEN CHART + L2/BLOTTER) -->
+  <!-- ======================================================================= -->
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-[270px_1fr] gap-2 p-3">
+
+    <!-- 4. LEFT WATCHLIST SIDEBAR -->
+    <aside class="bg-white dark:bg-[#0B101D] border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col overflow-hidden shadow-2xs max-h-[420px] lg:max-h-none">
+      <div class="p-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2 bg-slate-50/70 dark:bg-[#0E1424]">
+        <div class="flex items-center justify-between">
+          <span id="watchlistHeaderLabel" class="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+            GLOBAL EQUITIES
+          </span>
+        </div>
+        <div class="relative flex items-center">
+          
+          <input
+            id="watchlistSearchInput"
+            type="text"
+            placeholder="Filter ticker, exchange, or name..."
+            autocomplete="off"
+            class="w-full bg-white dark:bg-[#070B14] text-xs text-slate-900 dark:text-white placeholder-slate-400 pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-indigo-500 transition"
+          />
+          <kbd class="absolute right-2 text-[10px] font-mono text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 rounded border border-slate-200 dark:border-slate-700">/</kbd>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-[1fr_auto] px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 text-[10px] font-semibold text-slate-400 bg-slate-50/40 dark:bg-[#090D18]">
+        <span>Contract</span>
+        <span>Last / Chg %</span>
+      </div>
+
+      <div id="watchlistBody" class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+        <!-- Populated dynamically -->
+      </div>
+    </aside>
+
+    <!-- RIGHT WORKSPACE COLUMN -->
+    <div class="flex flex-col gap-2 min-w-0">
+
+      <!-- 5. CENTER MAIN CHARTING CANVAS WITH INSTANT NEWS REACTION & HOVER CALLOUT -->
+      <section class="bg-white dark:bg-[#0B101D] border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col overflow-hidden shadow-2xs">
+        
+        <!-- Live Breaking News Banner Strip Directly Above Chart -->
+        <div id="chartNewsAlertBar" onclick="toggleNewsDrawer()" class="px-3.5 py-1.5 bg-indigo-50/90 dark:bg-indigo-950/40 border-b border-indigo-200/80 dark:border-indigo-800/50 flex items-center justify-between gap-2 cursor-pointer hover:bg-indigo-100/80 dark:hover:bg-indigo-950/60 transition">
+          <div class="flex items-center gap-2 min-w-0">
+            <span id="newsAlertBadge" class="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase bg-emerald-600 text-white shrink-0">NEWS</span>
+            <span id="newsAlertTicker" class="font-mono font-bold text-xs text-indigo-700 dark:text-indigo-300 shrink-0">NVDA</span>
+            <p id="newsAlertText" class="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+              Loading latest related headlines…
+            </p>
+          </div>
+          <span class="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0 hidden sm:inline">View wire</span>
+        </div>
+
+        <!-- Contract Title, 7 Graph Type Tabs, Timeframe Buttons & Solid Buy / Sell Buttons -->
+        <div class="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          
+          <!-- Left: Asset Name, Live Price, % Change + 7 Graph Modes -->
+          <div class="flex flex-wrap items-center gap-3">
+            <div class="flex items-baseline gap-2">
+              <h1 id="activeAssetTitle" class="text-base font-extrabold text-slate-900 dark:text-white">NVIDIA Corp</h1>
+              <span id="activeAssetPrice" class="text-base font-extrabold tabular-nums text-slate-900 dark:text-white">—</span>
+              <span id="activeAssetChange" class="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400">—</span>
+              <span id="activeAssetExchange" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">NASDAQ</span>
+            </div>
+
+            <!-- 7 Graph Type Tabs: Candle, Heikin, Bars, Area, Baseline, Mountain, Line -->
+            <div class="flex items-center bg-slate-100 dark:bg-[#070B14] p-0.5 rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar" id="graphTypeTabs">
+              <button data-gmode="candle" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-bold bg-indigo-600 text-white transition">Candle</button>
+              <button data-gmode="heikin" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Heikin</button>
+              <button data-gmode="bars" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Bars</button>
+              <button data-gmode="area" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Area</button>
+              <button data-gmode="baseline" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Baseline</button>
+              <button data-gmode="mountain" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Mountain</button>
+              <button data-gmode="line" class="gmode-btn px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">Line</button>
+            </div>
+          </div>
+
+          <!-- Right: Timeframe Pills + Solid Emerald Buy & Crimson Sell Buttons -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="flex items-center bg-slate-100 dark:bg-[#070B14] p-0.5 rounded-lg border border-slate-200 dark:border-slate-800" id="tfButtons">
+              <button data-tf="1m" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-400">1m</button>
+              <button data-tf="5m" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">5m</button>
+              <button data-tf="15m" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">15m</button>
+              <button data-tf="1h" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">1h</button>
+              <button data-tf="4h" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">4h</button>
+              <button data-tf="1mo" class="tf-btn hidden px-2 py-1 rounded-md text-[11px] font-mono">1mo</button>
+              <button data-tf="1d" class="tf-btn px-2 py-1 rounded-md text-[11px] font-mono text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">1d</button>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <button id="benchmarkAlternative" hidden class="px-3 py-1.5 rounded-lg border border-indigo-500 text-indigo-600 dark:text-indigo-400 font-bold text-xs"></button>
+              <button id="saveAsset" onclick="toggleSaved()" class="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold text-xs">Save to watchlist</button>
+              <button onclick="refreshActive()" class="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-bold text-xs">Refresh</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live OHLC + EMA(9) + RSI(14) Telemetry Bar -->
+        <div class="px-3.5 py-1 bg-slate-50/70 dark:bg-[#080C16] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+          <div id="ohlcReadout" class="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
+            <span class="font-bold text-slate-500">LATEST</span>
+            <span>O <strong id="readO" class="text-slate-900 dark:text-white">—</strong></span>
+            <span>H <strong id="readH" class="text-emerald-600 dark:text-emerald-400">—</strong></span>
+            <span>L <strong id="readL" class="text-rose-600 dark:text-rose-400">—</strong></span>
+            <span>C <strong id="readC" class="text-slate-900 dark:text-white">—</strong></span>
+            <span class="text-amber-600 dark:text-amber-400">EMA <strong id="readEMA">—</strong></span>
+            <span class="text-indigo-600 dark:text-indigo-400">RSI <strong id="readRSI">—</strong></span>
+          </div>
+          <a id="fredSignIn" class="hidden underline" href="/signin-with-chatgpt?return_to=%2F" target="_top">Owner sign-in to refresh benchmark data</a>
+          <a id="benchmarkSource" class="hidden underline" target="_blank" rel="noopener noreferrer">IMF Primary Commodity Prices via FRED · © IMF · Monthly averages, not futures</a>
+          <span id="fredTerms" class="hidden text-[11px] text-slate-400">Use of FRED API data is subject to the <a class="underline" href="https://fred.stlouisfed.org/docs/api/terms_of_use.html" target="_blank" rel="noopener noreferrer">FRED API Terms of Use</a>, which apply to use of this application.</span>
+          <span class="text-[11px] text-slate-400"><span id="chartSource">Waiting for history</span></span>
+        </div>
+
+        <!-- Interactive Chart Canvas Container -->
+        <div class="relative w-full h-[340px] sm:h-[375px] bg-white dark:bg-[#0B101D]">
+          <canvas id="marketChartCanvas"></canvas><div id="chartStatus" class="absolute inset-0 flex items-center justify-center text-sm text-slate-500 dark:text-slate-400 text-center p-6 pointer-events-none">Loading market history…</div>
+
+          <!-- Floating Pinned News Tooltip (Appears when clicking a News Pin on chart) -->
+          <div id="pinnedNewsTooltip" class="hidden absolute top-3 left-3 max-w-xs bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-indigo-300 dark:border-indigo-700 rounded-lg p-2.5 shadow-xl text-xs z-20">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span id="pinTipBadge" class="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">RELATED ARTICLE</span>
+              <button onclick="document.getElementById('pinnedNewsTooltip').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 dark:hover:text-white">
+                
+              </button>
+            </div>
+            <p id="pinTipHeadline" class="font-semibold text-slate-800 dark:text-slate-100 leading-snug"></p>
+            <span id="pinTipTime" class="text-[10px] text-slate-400 mt-1 block"></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. BOTTOM WORKSPACE: DOM / BOOKTRADER (L2) & POSITIONS BLOTTER -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-2">
+
+        <section class="xl:col-span-5 bg-white dark:bg-[#0B101D] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div class="px-3 py-2 bg-slate-50 dark:bg-[#0E1424] border-b border-slate-200 dark:border-slate-800 font-bold text-xs">MARKET SNAPSHOT</div>
+          <div id="quoteDetails" class="p-3 grid grid-cols-2 gap-3 text-xs text-slate-500">Waiting for provider…</div>
+          <div class="px-3 pb-3 text-[11px] text-slate-500">Exchange data may be delayed or last available close. Level II depth requires a separate entitled feed.</div>
+        </section>
+        <section class="xl:col-span-7 bg-white dark:bg-[#0B101D] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div class="px-3 py-2 bg-slate-50 dark:bg-[#0E1424] border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <span class="font-bold text-xs">PERSONAL WATCHLIST</span><span class="text-[11px] text-slate-500"><span id="watchSyncState" role="status">Connecting…</span> <button id="watchRetry" class="watch-link hidden">Retry</button></span>
+          </div>
+          <div id="savedList" class="divide-y divide-slate-100 dark:divide-slate-800 text-xs"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <!-- ======================================================================= -->
+  <!-- 6. SLIDE-OVER 'LIVE NEWS WIRE' DRAWER + BREAKING NEWS SIMULATOR         -->
+  <!-- ======================================================================= -->
+  <div id="drawerBackdrop" onclick="closeAllDrawers()" class="hidden fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-xs"></div>
+
+  <aside id="newsWireDrawer" class="fixed top-0 right-0 bottom-0 z-50 w-full max-w-[440px] bg-white dark:bg-[#0B101D] border-l border-slate-200 dark:border-slate-800 shadow-2xl transform translate-x-full transition-transform duration-250 flex flex-col">
+    <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-[#0E1424]">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-rose-500 "></span>
+        <h2 class="text-sm font-extrabold text-slate-900 dark:text-white">Related Financial News</h2>
+      </div>
+      <button onclick="closeAllDrawers()" class="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500">
+        
+      </button>
+    </div>
+
+    <div class="p-3.5 bg-indigo-50/70 dark:bg-indigo-950/30 border-b border-slate-200 dark:border-slate-800 text-xs"><div id="newsFeedStatus" role="status">Connecting to news feeds…</div><div class="news-actions"><button onclick="loadNews(state.activeSymbol)" class="font-bold text-indigo-600 dark:text-indigo-400">Refresh news</button><a id="newsSearchLink" target="_blank" rel="noopener noreferrer">Open Yahoo Finance news ↗</a></div></div>
+    <!-- Real-Time News Feed Stream -->
+    <div id="newsWireList" class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+      <!-- Populated dynamically -->
+    </div>
+  </aside>
+
+  <!-- ======================================================================= -->
+  <!-- 7. SLIDE-OVER 'ASK AI COPILOT' DRAWER                                   -->
+  <!-- ======================================================================= -->
+<aside id="researchDialog" aria-label="AI Research" hidden>
+  <div id="railGrip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize research"></div>
+  <div class="railTop"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 13h5l3-9 4 16 3-9h5"/></svg><strong>AI Research</strong>
+    <button id="railExpand" aria-label="Expand research" title="Expand research">⤢</button>
+    <button id="railClose" aria-label="Close research" title="Close research">×</button>
+  </div>
+  <div class="railScroll">
+    <div class="railInner">
+      <div id="researchWelcome">
+        <small>APEX  /  RESEARCH DESK</small>
+        <h2>What would you like<br>to investigate?</h2>
+        <button data-query="What is the latest quote for SYMBOL?">Latest quote <span>↗</span></button>
+        <button data-query="Compare recent returns of gold and silver">Gold vs. silver returns <span>↗</span></button>
+        <button data-query="Chart the drawdown and calculate volatility for SYMBOL over the last 30 closes">Drawdown &amp; volatility <span>↗</span></button>
+      </div>
+      <h2 id="runQuestion"></h2>
+      <div class="railLine"><span id="researchStatus" role="status"></span><time id="runTime"></time></div>
+      <details id="researchProgress" hidden><summary>Execution trace</summary><div id="researchEvents"></div></details>
+      <div id="researchAnswer"></div>
+    </div>
+  </div>
+  <form id="researchForm">
+    <div class="railLine"><strong id="researchInstrument"></strong><label id="researchWatchlistOption" hidden><input id="researchWatchlist" type="checkbox"> Include watchlist</label></div>
+    <textarea id="researchPrompt" aria-label="Research question" maxlength="8000" rows="3" required placeholder="Ask about prices, risk or market news…"></textarea>
+    <div class="railLine"><small>⌘ / Ctrl + Enter</small><button id="researchSubmit">Run research ↑</button><button id="researchCancel" type="button" disabled>Cancel execution</button></div>
+  </form>
+</aside>
+
+<div id="toastBanner" class="hidden fixed bottom-4 left-4 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl shadow-xl text-sm"><span id="toastText"></span></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

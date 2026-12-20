@@ -1,0 +1,15 @@
+{
+  "name": "apex-market-workstation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node server.mjs",
+    "test": "node --test test.mjs",
+    "dev": "node build.mjs && node server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
