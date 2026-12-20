@@ -141,7 +141,11 @@ async def execute(model, upstream, *, request="Test request", **settings):
         runtime = Runtime(config, data, model)
         execution = runtime.start(
             ExecutionContext(
-                id=uuid4(), owner="test", request=ChatRequest(message=request)
+                id=uuid4(),
+                owner="test",
+                request=request
+                if isinstance(request, ChatRequest)
+                else ChatRequest(message=request),
             )
         )
         try:

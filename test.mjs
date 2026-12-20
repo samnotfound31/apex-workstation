@@ -264,3 +264,49 @@ test('Research trace retains concurrent tool calls and clears only the finished 
   send('agent_status', {status:'cancelled'});
   assert.equal(summary.textContent, 'Risk analyst · cancelled');
 });
+
+test('Discovery validates listings, caches requests and restores a saved ticker on a cold worker',async()=>{
+  const {db,sql}=database();
+  const original=globalThis.fetch;
+  const searches=[];
+  const listing={symbol:'SBUX',shortname:'Starbucks Corporation',exchDisp:'NASDAQ',exchange:'NMS',quoteType:'EQUITY'};
+  globalThis.fetch=async url=>{
+    const {pathname,searchParams}=new URL(url);
+    if(pathname.includes('/chart/')){
+      assert.equal(pathname,'/v8/finance/chart/SBUX');
+      return Response.json({chart:{result:[{meta:{symbol:'SBUX',currency:'USD'},timestamp:[1764547200,1764633600],
+        indicators:{quote:[{open:[100,101],high:[102,103],low:[99,100],close:[101,102]}]}}]}});
+    }
+    if(searchParams.get('newsCount')==='15') {
+      assert.equal(searchParams.get('q'),'SBUX');
+      return Response.json({news:[{title:'Coffee',publisher:'Wire',link:'https://example.test/news',providerPublishTime:1764633600}]});
+    }
+    searches.push(searchParams.get('q'));
+    return Response.json({quotes:[listing,{...listing,symbol:'BAD?/'},{...listing,symbol:'NOEX',exchDisp:'',exchange:''},
+      {...listing,symbol:'BOGUS',isYahooFinance:false},{...listing,symbol:'XAU'}]});
+  };
+  try {
+    const {api:first}=await import('./src/market.mjs?discovery');
+    const get=(worker,path)=>worker(new Request('https://example.test/api/v1/'+path));
+    const [a,b]=await Promise.all([get(first,'instruments?q=Starbucks'),get(first,'instruments?q=starbucks&exchange=NASDAQ')]);
+    for(const response of [a,b])assert.deepEqual((await response.json()).instruments.map(x=>x.symbol),['SBUX']);
+    assert.equal(searches.length,1);
+    assert.equal((await (await get(first,'instruments?q=SBUX&exchange=NYSE')).json()).instruments.length,0);
+    assert.equal((await (await get(first,'market/quote?symbol=SBUX')).json()).price,102);
+    assert.equal((await (await get(first,'market/history?symbol=SBUX')).json()).candles.length,2);
+    assert.equal((await (await get(first,'news?symbol=SBUX')).json()).articles[0].headline,'Coffee');
+    const watch=(worker,body)=>worker(new Request('https://example.test/api/v1/watchlist',{
+      method:body?'POST':'GET',headers:{'content-type':'application/json','oai-authenticated-user-id':'owner'},
+      body:body?JSON.stringify(body):undefined
+    }),{DB:db});
+    assert.deepEqual((await (await watch(first,{action:'add',symbol:'SBUX'})).json()).symbols,['SBUX']);
+    const {api:cold}=await import('./src/market.mjs?cold');
+    assert.deepEqual((await (await watch(cold)).json()).symbols,['SBUX']);
+    assert.equal((await (await get(cold,'market/quotes?symbols=SBUX')).json()).quotes[0].price,102);
+    assert.equal(searches.at(-1),'SBUX');
+    assert.equal((await get(cold,'market/history?symbol=BOGUS')).status,400);
+  } finally {
+    globalThis.fetch=original;
+    sql.close();
+  }
+});

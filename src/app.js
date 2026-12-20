@@ -1,5 +1,5 @@
 import {initializeResearch} from '/ai.js';
-import {ASSETS} from '/assets.js';
+import {ASSETS, validTicker} from '/assets.js';
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const format=x=>Number.isFinite(x)?x.toLocaleString('en-US',{maximumFractionDigits:x<1?5:x<10?3:2,minimumFractionDigits:2}):'—';
@@ -10,11 +10,28 @@ const asTime=x=>x?new Date(x).toLocaleString():'—';
 const isBenchmark=s=>ASSETS[s]?.dataKind==='monthly_benchmark';
 const asMonth=x=>x?new Date(x).toISOString().slice(0,7):'—';
 const fredAccess=d=>d?.providerAccess==='official_api'?'Official FRED API':d?.providerAccess==='official_api_cache'?'Owner-refreshed FRED cache':d?.providerAccess==='public_csv'?'Public CSV':d?.providerAccess==='public_table'?'Public data table':d?.bundledSnapshot?'Verified snapshot':'Waiting for data';
-let saved=[];try{saved=JSON.parse(localStorage.getItem('apex-watchlist-v1')||'[]').filter(s=>ASSETS[s]);}catch{}
+let saved=[];
+try {
+ const stored=JSON.parse(localStorage.getItem('apex-watchlist-v1')||'[]');
+ saved=stored.filter(validTicker);
+} catch {}
 const newsBySymbol=new Map();
 const state={view:'browse',watchMode:'loading',watchPending:false,newsMeta:null,activeSymbol:'NVDA',category:'equities',search:'',timeframe:'1d',graphMode:'candle',candles:[],observations:[],ema9:[],rsi14:[],hoverIndex:null,newsMarkers:[],articles:[],saved,quotes:{},history:null};
 let historySeq=0,newsSeq=0;
 async function get(path,params={}){const r=await fetch('/api/v1/'+path+'?'+new URLSearchParams(params),{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'Request failed');return d;}
+async function searchInstruments(query) {
+ const response=await get('instruments',{q:query});
+ for(const asset of response.instruments) {
+  if(!Object.hasOwn(ASSETS,asset.symbol)) ASSETS[asset.symbol]=asset;
+ }
+ return response;
+}
+async function restoreSaved(symbols) {
+ const unknown=symbols.filter(symbol=>!Object.hasOwn(ASSETS,symbol));
+ for(let i=0;i<unknown.length;i+=6) {
+  await Promise.allSettled(unknown.slice(i,i+6).map(searchInstruments));
+ }
+}
 function showToast(msg){$('toastText').textContent=msg;$('toastBanner').classList.remove('hidden');clearTimeout(window._toast);window._toast=setTimeout(()=>$('toastBanner').classList.add('hidden'),3500);}
 function quoteRow(a){const q=state.quotes[a.symbol];return '<div class="quote-right"><strong>'+formatQuote(a.symbol,q?.price)+'</strong><small class="'+color(q?.changePct)+'">'+(!a.providerSymbol?(a.alternativeSymbol?'Futures unavailable':'No feed'):q?.error&&!Number.isFinite(q?.price)?'Unavailable':q?.cache==='stale'?(isBenchmark(a.symbol)?'Snapshot · '+sign(q.changePct)+' MoM':'Cached · '+sign(q.changePct)):sign(q?.changePct)+(isBenchmark(a.symbol)&&Number.isFinite(q?.changePct)?' MoM':''))+'</small></div>';}
 function visibleInstruments(search,personal,category,saved){
@@ -24,9 +41,20 @@ function visibleInstruments(search,personal,category,saved){
 function renderWatchlist(){
  const q=state.search.trim().toLowerCase(),personal=state.view==='saved';
  const items=visibleInstruments(q,personal,state.category,state.saved);
+ if(!personal && q && state.matches?.query===q){
+  const results=state.matches.instruments;
+  items.splice(0,items.length,...new Map([...results,...items].map(a=>[a.symbol,a])).values());
+ }
  $('watchlistHeaderLabel').textContent=(personal?'Personal watchlist':q?'Search matches':state.category)+' · '+items.length;
  $('watchlistSearchInput').placeholder=personal?'Filter saved instruments…':'Filter ticker, exchange, or name…';
  $('watchlistBody').innerHTML=items.map(a=>{const isSaved=state.saved.includes(a.symbol);return '<div class="instrument '+(a.symbol===state.activeSymbol?'selected':'')+'"><button class="instrument-main" data-symbol="'+esc(a.symbol)+'"><span><strong>'+esc(a.symbol)+'</strong> <small>'+esc(a.exchange)+'</small><small class="instrument-name">'+esc(a.name)+'</small></span>'+quoteRow(a)+'</button><button class="watch-star '+(isSaved?'starred':'')+'" data-star="'+esc(a.symbol)+'" aria-label="'+(isSaved?'Remove ':'Save ')+esc(a.symbol)+(isSaved?' from':' to')+' watchlist" aria-pressed="'+isSaved+'" title="'+(isSaved?'Remove from watchlist':'Add to watchlist')+'" '+(state.watchPending||state.watchMode==='loading'?'disabled':'')+'>'+(isSaved?'★':'☆')+'</button></div>';}).join('')||'<div class="empty">'+(personal&&!q?(state.watchMode==='loading'?'Loading your watchlist…':state.watchMode==='error'?'Watchlist sync unavailable. Retry below.':'No saved instruments yet. Use the star beside any market symbol. <button class="watch-link" id="browseFromSaved">Browse markets</button>'):'No matching instruments.')+'</div>';
+ if(!personal && q && state.searchNotice){
+  const notice=document.createElement('div');
+  notice.className='empty';
+  notice.textContent=state.searchNotice;
+  if(!items.length)$('watchlistBody').replaceChildren();
+  $('watchlistBody').append(notice);
+ }
  $('watchlistBody').querySelectorAll('[data-symbol]').forEach(el=>el.onclick=()=>selectAsset(el.dataset.symbol));
  $('watchlistBody').querySelectorAll('[data-star]').forEach(el=>el.onclick=()=>toggleSaved(el.dataset.star));
  if($('browseFromSaved'))$('browseFromSaved').onclick=()=>switchCategory(state.category);
@@ -58,23 +86,40 @@ function renderSaved(){
  $('watchTabCount').textContent=state.saved.length;
  $('watchSyncState').textContent=state.watchMode==='account'?'Synced to your account':state.watchMode==='loading'?'Connecting…':state.watchMode==='error'?'Sync unavailable':state.localSessionOnly?'Session only':'Saved on this device';
  $('watchRetry').classList.toggle('hidden',state.watchMode!=='error');
- $('savedList').innerHTML=state.saved.map(s=>'<div class="saved-row"><button data-jump="'+esc(s)+'"><b>'+esc(s)+'</b><small>'+esc(ASSETS[s].name)+'</small></button>'+quoteRow(ASSETS[s])+'<button data-remove="'+esc(s)+'" class="remove-btn" aria-label="Remove '+esc(s)+'" '+(state.watchPending||state.watchMode==='loading'?'disabled':'')+'>Remove</button></div>').join('')||'<p class="empty">'+(state.watchMode==='loading'?'Loading your watchlist…':state.watchMode==='error'?'Could not sync your watchlist. Retry to reconnect.':'No saved instruments. Add a star in the market list or save the selected symbol.')+'</p>';
+ $('savedList').innerHTML=state.saved.map(s=>'<div class="saved-row"><button data-jump="'+esc(s)+'"><b>'+esc(s)+'</b><small>'+esc(ASSETS[s]?.name || 'Listing unavailable')+'</small></button>'+(ASSETS[s]?quoteRow(ASSETS[s]):'')+'<button data-remove="'+esc(s)+'" class="remove-btn" aria-label="Remove '+esc(s)+'" '+(state.watchPending||state.watchMode==='loading'?'disabled':'')+'>Remove</button></div>').join('')||'<p class="empty">'+(state.watchMode==='loading'?'Loading your watchlist…':state.watchMode==='error'?'Could not sync your watchlist. Retry to reconnect.':'No saved instruments. Add a star in the market list or save the selected symbol.')+'</p>';
  $('savedList').querySelectorAll('[data-jump]').forEach(e=>e.onclick=()=>selectAsset(e.dataset.jump));$('savedList').querySelectorAll('[data-remove]').forEach(e=>e.onclick=()=>changeSaved(e.dataset.remove,'remove'));
 }
-function updateWatchUI(){renderSaved();renderWatchlist();syncHeader();}
+function updateWatchUI(){
+ renderSaved();renderWatchlist();syncHeader();
+ document.dispatchEvent(new Event('watchlistchange'));
+}
 async function watchRequest(body){const r=await fetch('/api/v1/watchlist',body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'}:{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'Watchlist unavailable');return d;}
 let legacy=[...saved];
 async function initializeWatchlist(){
  if(state.watchPending)return;
  state.watchMode='loading';updateWatchUI();
- try{let d=await watchRequest();if(d.mode==='account'){if(legacy.length){d=await watchRequest({action:'import',symbols:[...new Set(legacy)]});try{localStorage.removeItem('apex-watchlist-v1');}catch{}legacy=[];}state.saved=d.symbols.filter(s=>ASSETS[s]);state.watchMode='account';}else{state.watchMode='local';}updateWatchUI();refreshQuotes(state.saved);}
+ try {
+  let response=await watchRequest();
+  if(response.mode==='account'){
+   if(legacy.length){
+    response=await watchRequest({action:'import',symbols:[...new Set(legacy)]});
+    try{localStorage.removeItem('apex-watchlist-v1');}catch{}
+    legacy=[];
+   }
+   state.saved=response.symbols;
+  }
+  await restoreSaved(state.saved);
+  state.watchMode=response.mode;
+  updateWatchUI();
+  refreshQuotes(state.saved);
+ }
  catch(e){state.watchMode='error';updateWatchUI();showToast(e.message);}
 }
 async function changeSaved(s,action){
- if(!ASSETS[s]||state.watchPending||state.watchMode==='loading')return;
+ if((!ASSETS[s]&&action!=='remove')||state.watchPending||state.watchMode==='loading')return;
  if(state.watchMode==='error'){showToast('Reconnecting to your watchlist. Please retry the action.');await initializeWatchlist();return;}
  state.watchPending=true;updateWatchUI();
- try{if(state.watchMode==='account'){const d=await watchRequest({action,symbol:s});state.saved=d.symbols.filter(s=>ASSETS[s]);}
+ try{if(state.watchMode==='account'){const d=await watchRequest({action,symbol:s});state.saved=d.symbols;}
  else{state.saved=action==='remove'?state.saved.filter(x=>x!==s):[...new Set([...state.saved,s])];try{localStorage.setItem('apex-watchlist-v1',JSON.stringify(state.saved));}catch{state.localSessionOnly=true;}}
  showToast((action==='add'?'Added ':'Removed ')+s+(action==='add'?' to watchlist':' from watchlist'));if(action==='add')refreshQuotes([s]);}
  catch(e){state.watchMode='error';showToast(e.message);}
@@ -92,7 +137,7 @@ async function refreshQuotes(symbols){
  $('lastRefresh').textContent=new Date().toLocaleTimeString();
  renderWatchlist();renderSummaryCards();renderGlobalFeeds();renderSaved();syncHeader();
 }
-function refreshCategory(){const keys=Object.values(ASSETS).filter(a=>a.category===state.category).map(a=>a.symbol);return refreshQuotes([...keys,...defs.map(d=>d[2]),...state.saved]);}
+function refreshCategory(){const keys=Object.values(ASSETS).filter(a=>!a.dynamic&&a.category===state.category).map(a=>a.symbol);return refreshQuotes([...keys,state.activeSymbol,...defs.map(d=>d[2]),...state.saved]);}
 function setChartStatus(text){$('chartStatus').textContent=text;$('chartStatus').classList.toggle('hidden',!text);}
 function clearHistory(){state.history=null;state.candles=[];state.observations=[];state.ema9=[];state.rsi14=[];state.newsMarkers=[];state.hoverIndex=null;for(const id of ['readO','readH','readL','readC','readEMA','readRSI'])$(id).textContent='—';renderChartCanvas();}
 function markers(){state.newsMarkers=[];if(!state.candles.length)return;const duration={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000}[state.timeframe];for(const n of state.articles){const t=Date.parse(n.time);const i=state.candles.findIndex(c=>t>=c.time&&t<c.time+duration);if(i>=0)state.newsMarkers.push({...n,index:i});}}
@@ -129,7 +174,31 @@ document.querySelectorAll('.cat-tab').forEach(b=>b.onclick=()=>switchCategory(b.
 $('personalWatchTab').onclick=showPersonal;$('watchRetry').onclick=initializeWatchlist;
 document.querySelectorAll('.tf-btn').forEach(b=>b.onclick=()=>{state.timeframe=b.dataset.tf;syncTabs();loadHistory();});
 document.querySelectorAll('.gmode-btn').forEach(b=>b.onclick=()=>{state.graphMode=b.dataset.gmode;syncTabs();renderChartCanvas();});
-$('watchlistSearchInput').addEventListener('input',e=>{state.search=e.target.value;renderWatchlist();});
+let discoveryTimer;
+$('watchlistSearchInput').addEventListener('input',event=>{
+ clearTimeout(discoveryTimer);
+ state.search=event.target.value;
+ const query=state.search.trim().toLowerCase();
+ const search=state.view==='browse' && query.length>0;
+ state.searchNotice=search?'Searching global listings…':'';
+ state.matches=null;
+ renderWatchlist();
+ if(!search)return;
+ discoveryTimer=setTimeout(async()=>{
+  const current=()=>state.view==='browse' && query===state.search.trim().toLowerCase();
+  try {
+   const {instruments,warning}=await searchInstruments(query);
+   if(!current())return;
+   state.matches={query,instruments};
+   state.searchNotice=warning || '';
+   refreshQuotes(instruments.slice(0,6).map(asset=>asset.symbol));
+  } catch(error) {
+   if(!current())return;
+   state.searchNotice=error.message;
+  }
+  renderWatchlist();
+ },350);
+});
 $('marketChartCanvas').addEventListener('mousemove',e=>{if(!state.candles.length)return;const r=e.target.getBoundingClientRect();state.hoverIndex=Math.max(0,Math.min(state.candles.length-1,Math.floor((e.clientX-r.left-12)/Math.max(1,r.width-84)*state.candles.length)));renderChartCanvas();});
 $('marketChartCanvas').addEventListener('mouseleave',()=>{state.hoverIndex=null;renderChartCanvas();});
 $('marketChartCanvas').addEventListener('click',()=>{const n=state.newsMarkers.find(m=>Math.abs(m.index-state.hoverIndex)<=1);if(n){$('pinTipBadge').textContent='RELATED ARTICLE';$('pinTipHeadline').textContent=n.headline;$('pinTipTime').textContent=asTime(n.time);$('pinnedNewsTooltip').classList.remove('hidden');}});
@@ -441,4 +510,4 @@ function renderBenchmark(canvas){
  ctx.fillStyle=dark?'#e2e8f0':'#334155';ctx.fillText('USD / metric ton · monthly average',left,12);
 }
 
-initializeResearch(() => ({symbol: state.activeSymbol, watchMode: state.watchMode, saved: [...state.saved]}));
+initializeResearch(() => ({symbol: state.activeSymbol, watchMode: state.watchMode, saved: [...state.saved]}), searchInstruments);

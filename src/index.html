@@ -370,12 +370,27 @@
       </div>
       <h2 id="runQuestion"></h2>
       <div class="railLine"><span id="researchStatus" role="status"></span><time id="runTime"></time></div>
+      <div id="runInstruments"></div>
       <details id="researchProgress" hidden><summary>Execution trace</summary><div id="researchEvents"></div></details>
       <div id="researchAnswer"></div>
     </div>
   </div>
   <form id="researchForm">
-    <div class="railLine"><strong id="researchInstrument"></strong><label id="researchWatchlistOption" hidden><input id="researchWatchlist" type="checkbox"> Include watchlist</label></div>
+    <div class="railLine">
+      <label for="researchScope">Research scope</label>
+      <select id="researchScope">
+        <option value="autonomous">Autonomous research</option>
+        <option value="selected">Selected instrument</option>
+        <option value="watchlist">Personal watchlist</option>
+        <option value="custom">Custom instruments</option>
+      </select>
+    </div>
+    <div id="contextChips" aria-label="Attached instruments"></div>
+    <div id="customScope" hidden>
+      <input id="instrumentLookup" type="search" autocomplete="off" maxlength="100"
+        aria-label="Attach an instrument" placeholder="Search company, ticker or exchange">
+      <div id="instrumentMatches" aria-live="polite"></div>
+    </div>
     <textarea id="researchPrompt" aria-label="Research question" maxlength="8000" rows="3" required placeholder="Ask about prices, risk or market news…"></textarea>
     <div class="railLine"><small>⌘ / Ctrl + Enter</small><button id="researchSubmit">Run research ↑</button><button id="researchCancel" type="button" disabled>Cancel execution</button></div>
   </form>

@@ -16,10 +16,12 @@ from .models import (
     HistoryInput,
     HistoryResult,
     IndicatorResult,
+    Interval,
     MarketQuote,
     Model,
     NewsSearchResult,
     QuantitativeResult,
+    Symbol,
     SymbolInput,
     SymbolMatches,
     SymbolSearch,
@@ -37,9 +39,14 @@ class FinanceContext(Protocol):
     async def history(self, args: HistoryInput) -> HistoricalPriceSeries: ...
     def dataset(self, dataset_id: UUID) -> HistoricalPriceSeries: ...
     def retry(self, code: str) -> None: ...
+    def check_target(self, symbol: str) -> None: ...
 
 
 class DatasetInput(Model):
+    symbol: Symbol | None = Field(
+        None, description="Expected symbol for dataset verification and recovery."
+    )
+    interval: Interval | None = Field(None, description="Expected history interval.")
     dataset_id: UUID = Field(
         description="Dataset ID from get_historical_data in this execution."
     )
@@ -111,6 +118,20 @@ class PairInput(Model):
     benchmark_dataset_id: UUID = Field(
         description="A second dataset ID using the same interval."
     )
+
+
+def verified_series(args: DatasetInput, ctx: FinanceContext) -> HistoricalPriceSeries:
+    series = ctx.dataset(args.dataset_id)
+    if (args.symbol and args.symbol != series.symbol) or (
+        args.interval and args.interval != series.interval
+    ):
+        raise ToolFailure(
+            ErrorCategory.UNAVAILABLE,
+            "unknown_dataset",
+            "Use the dataset for the requested symbol and interval.",
+            True,
+        )
+    return series
 
 
 def reference(series: HistoricalPriceSeries) -> DatasetReference:
@@ -378,15 +399,18 @@ def install_finance(
     registry: ToolRegistry, upstream_timeout: float, allow_watchlist: bool = True
 ) -> None:
     async def quote(args: SymbolInput, ctx: FinanceContext) -> MarketQuote:
+        ctx.check_target(args.symbol)
         return await ctx.data.quote(args, ctx.retry)
 
     async def history(args: HistoryInput, ctx: FinanceContext) -> HistoryResult:
+        ctx.check_target(args.symbol)
         series = await ctx.history(args)
         return HistoryResult(
             dataset=reference(series), recent_candles=series.candles[-5:]
         )
 
     async def news(args: SymbolInput, ctx: FinanceContext) -> NewsSearchResult:
+        ctx.check_target(args.symbol)
         return await ctx.data.news(args, ctx.retry)
 
     async def symbols(args: SymbolSearch, ctx: FinanceContext) -> SymbolMatches:
@@ -399,7 +423,7 @@ def install_finance(
 
     registry.add(
         "search_symbol",
-        "Search the supported APEX instrument catalog by symbol, name or exchange.",
+        "Discover global listings by ticker, company name or exchange. Check the name and venue and use the returned symbol.",
         SymbolSearch,
         SymbolMatches,
         symbols,
@@ -446,7 +470,7 @@ def install_finance(
 
     def indicator_handler(metric: str):
         async def run(args: DatasetInput, ctx: FinanceContext) -> IndicatorResult:
-            return indicator(metric, args, ctx.dataset(args.dataset_id))
+            return indicator(metric, args, verified_series(args, ctx))
 
         return run
 
@@ -475,7 +499,7 @@ def install_finance(
 
     def quant_handler(metric: str):
         async def run(args: ReturnsInput, ctx: FinanceContext) -> QuantitativeResult:
-            return quant(metric, args, ctx.dataset(args.dataset_id))
+            return quant(metric, args, verified_series(args, ctx))
 
         return run
 

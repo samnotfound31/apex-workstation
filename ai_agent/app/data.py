@@ -332,28 +332,16 @@ class DataService:
         self, args: SymbolSearch, retry: Callable[[str], None]
     ) -> SymbolMatches:
         ttl = self.settings.catalog_ttl
+        params = {"q": args.query.casefold()}
+        if args.exchange:
+            params["exchange"] = args.exchange.casefold()
         feed, status = await self.snapshot(
-            "instruments", Catalog, {}, ttl, False, retry
-        )
-        query = args.query.casefold()
-        matches = [
-            item
-            for item in feed.instruments
-            if any(
-                query in text.casefold()
-                for text in (item.symbol, item.name, item.exchange)
-            )
-        ]
-        matches.sort(
-            key=lambda item: (
-                item.symbol.casefold() != query,
-                not item.symbol.casefold().startswith(query),
-            )
+            "instruments", Catalog, params, ttl, False, retry
         )
         return SymbolMatches(
-            instruments=matches[: args.limit],
+            instruments=feed.instruments[: args.limit],
             source=self.source(
-                "APEX instrument catalog", feed.retrieved_at, ttl, status
+                "APEX provider discovery", feed.retrieved_at, ttl, status
             ),
         )
 

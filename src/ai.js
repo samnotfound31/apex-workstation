@@ -1,7 +1,7 @@
 const root = '/api/v1/ai/executions';
 const terminalStatuses = new Set(['completed', 'partial', 'failed', 'cancelled', 'timed_out']);
 const operationalEvents = [
-  'execution_started', 'planning', 'subagent_created', 'agent_status', 'agent_message',
+  'execution_started', 'discovery', 'planning', 'subagent_created', 'agent_status', 'agent_message',
   'tool_finished', 'inference', 'tool_started', 'tool_error', 'data_retrieved', 'retry', 'correction',
 ];
 const pretty = value => value.replaceAll('_', ' ');
@@ -63,7 +63,7 @@ function chart(parent, spec) {
     shape('text',{...font,x:x(i),y:182,'text-anchor':i?'end':'start'},new Date(times[i]).toISOString().slice(0,times.at(-1)-times[0]<86400000?16:10));
   }
   spec.lines.forEach((line,i)=>{
-    const color=['var(--ink)','#0d9488','#db7440','#cc5285'][i%4];
+    const color=['var(--ink)','#0d9488','#db7440','#cc5285','#337cba'][i%5];
     shape('polyline',{points:line.points.map((p,j)=>x(j)+','+y(p[1])).join(' '),fill:'none',stroke:color,'stroke-width':2});
     const legend=add(box,'span','● '+line.symbol+'  '+line.points.at(-1)[1].toLocaleString(undefined,{maximumFractionDigits:4})+' '+spec.unit+'  ');
     legend.style.color=color;
@@ -190,7 +190,7 @@ function renderAnalysis(container, result) {
   }
 }
 
-export function initializeResearch(workstation) {
+export function initializeResearch(workstation, searchInstruments) {
   const dialog = byId('researchDialog');
   const form = byId('researchForm');
   const prompt = byId('researchPrompt');
@@ -205,7 +205,25 @@ export function initializeResearch(workstation) {
   let polling;
   let submitting = false;
 
+  const discovered = new Set();
+  const used = new Set();
+  const runInstruments = byId('runInstruments');
+  function recordSymbols(found = [], analyzed = []) {
+    for (const symbol of found) discovered.add(symbol);
+    for (const symbol of analyzed) used.add(symbol);
+    runInstruments.replaceChildren();
+    if (used.size) {
+      add(runInstruments, 'strong', 'Used');
+      for (const symbol of used) add(runInstruments, 'span', symbol);
+    }
+    if (discovered.size) {
+      const details = disclosure(runInstruments, 'Discovered listings · '+discovered.size);
+      add(details, 'p', [...discovered].join(' · '));
+    }
+  }
+
   function render(result) {
+    recordSymbols(result.discovered_symbols, result.used_symbols);
     status.textContent = `Execution ${pretty(result.status)}.`;
     if(result.finished_at) clock(Date.parse(result.finished_at));
     answer.replaceChildren();
@@ -261,6 +279,8 @@ export function initializeResearch(workstation) {
         const tool = event.tool ? ` · ${pretty(event.tool)}` : '';
         const cache = event.cache_status ? ` · ${event.cache_status}` : '';
         const detail = tool + cache;
+        if (event.kind==='discovery') recordSymbols(event.symbols);
+        if (event.kind==='data_retrieved' && event.symbols?.length) recordSymbols([],event.symbols);
         traceEvent(events,agents,event);
         status.textContent = event.message + detail;
       });
@@ -291,12 +311,77 @@ export function initializeResearch(workstation) {
     const seconds=Math.max(0,Math.floor((end-began)/1000));
     byId('runTime').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
   }
-  function contextChanged(){
-    const context=workstation();
-    byId('researchInstrument').textContent='◎  '+context.symbol;
-    byId('researchWatchlistOption').hidden=context.watchMode!=='local';
+  const scope = byId('researchScope');
+  const chips = byId('contextChips');
+  const lookup = byId('instrumentLookup');
+  const matches = byId('instrumentMatches');
+  const custom = new Set();
+  let searchTimer;
+  function attached() {
+    if (scope.value === 'selected') return [workstation().symbol];
+    if (scope.value === 'watchlist') return workstation().saved;
+    if (scope.value === 'custom') return [...custom];
+    return [];
   }
-  document.addEventListener('instrumentchange',contextChanged);
+  function contextChanged() {
+    byId('customScope').hidden = scope.value !== 'custom';
+    chips.replaceChildren();
+    const symbols = attached();
+    if (scope.value === 'watchlist' && !symbols.length) {
+      chips.textContent = workstation().watchMode === 'loading' ? 'Loading watchlist…' : 'Your watchlist is empty.';
+    }
+    for (const symbol of symbols) {
+      const chip = add(chips, 'button', symbol+' ×');
+      chip.type = 'button';
+      chip.setAttribute('aria-label', 'Remove '+symbol+' from research');
+      chip.onclick = () => {
+        custom.clear();
+        for (const item of symbols) if (item !== symbol) custom.add(item);
+        scope.value = 'custom';
+        contextChanged();
+        lookup.focus();
+      };
+    }
+  }
+  scope.onchange = contextChanged;
+  document.addEventListener('instrumentchange', contextChanged);
+  document.addEventListener('watchlistchange', contextChanged);
+  lookup.onkeydown = event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      matches.querySelector('button')?.click();
+    }
+  };
+  lookup.oninput = () => {
+    clearTimeout(searchTimer);
+    const query = lookup.value.trim();
+    matches.textContent = query ? 'Searching…' : '';
+    if (!query) return;
+    searchTimer = setTimeout(async () => {
+      try {
+        const result = await searchInstruments(query);
+        if (lookup.value.trim() !== query) return;
+        matches.textContent = result.warning || (result.instruments.length ? '' : 'No matching instruments.');
+        for (const asset of result.instruments) {
+          const button = add(matches,'button',[asset.symbol,asset.name,asset.exchange].join(' · '));
+          button.type = 'button';
+          button.onclick = () => {
+            if (custom.size >= 100) {
+              matches.textContent = 'Attach up to 100 instruments.';
+              return;
+            }
+            custom.add(asset.symbol);
+            lookup.value = '';
+            matches.replaceChildren();
+            contextChanged();
+            lookup.focus();
+          };
+        }
+      } catch(error) {
+        if (lookup.value.trim() === query) matches.textContent = error.message;
+      }
+    }, 350);
+  };
   const grip=byId('railGrip');
   function resize(width){
     const px=Math.max(350,Math.min(width,innerWidth-435));
@@ -346,8 +431,22 @@ export function initializeResearch(workstation) {
       return;
     }
     const context = workstation();
-    const body = {message, selected_symbol: context.symbol};
-    if (context.watchMode === 'local' && byId('researchWatchlist').checked) body.browser_watchlist = context.saved;
+    const body = {message, scope: scope.value};
+    if (scope.value === 'custom' || scope.value === 'watchlist') {
+      body.instruments = attached();
+      if (!body.instruments.length || body.instruments.length > 100) {
+        status.textContent = 'Choose between 1 and 100 instruments for this scope.';
+        return;
+      }
+      if (scope.value === 'watchlist' && context.watchMode === 'local') {
+        body.browser_watchlist = body.instruments;
+      }
+    } else {
+      body.selected_symbol = context.symbol;
+    }
+    discovered.clear();
+    used.clear();
+    runInstruments.replaceChildren();
     submitting = true;
     agents.clear();
     byId('researchWelcome').hidden=true;

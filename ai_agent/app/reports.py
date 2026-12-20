@@ -30,10 +30,14 @@ def components(analysis, datasets, question):
         if not isinstance(data, dict):
             continue
 
-        def card(asset, label, value, unit):
+        def card(asset, label, value, unit, evidence_id=ref):
             cards.append(
                 MetricCard(
-                    asset=asset, label=label, value=value, unit=unit, evidence_id=ref
+                    asset=asset,
+                    label=label,
+                    value=value,
+                    unit=unit,
+                    evidence_id=evidence_id,
                 )
             )
 
@@ -97,7 +101,7 @@ def components(analysis, datasets, question):
         "drawdown" if "drawdown" in question else "normalized" if compare else "price"
     )
     if histories and re.search(
-        r"chart|plot|histor|trend|drawdown|performance|over time|graph|(?:compare|returns).*returns",
+        r"chart|plot|histor|trend|drawdown|performance|over time|graph|compare|returns",
         question,
     ):
         snapshots = list(histories.values())

@@ -2,7 +2,7 @@ from typing import Annotated
 
 from pydantic import Field, model_validator
 
-from .models import ErrorCategory, Model, ToolFailure
+from .models import ErrorCategory, Model, SymbolSearch, ToolFailure
 
 
 class CostEstimate(Model):
@@ -33,10 +33,17 @@ class Workstream(Model):
 
 
 class ResearchPlan(Model):
-    workstreams: list[Workstream] = Field(min_length=1, max_length=20)
+    discover: list[SymbolSearch] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Optional discovery round. Send one query per company or candidate ticker before planning workstreams.",
+    )
+    workstreams: list[Workstream] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def check_dependencies(self):
+        if bool(self.discover) == bool(self.workstreams):
+            raise ValueError("Request either discovery or research workstreams")
         for position, stream in enumerate(self.workstreams, start=1):
             if any(dependency >= position for dependency in stream.depends_on):
                 raise ValueError(

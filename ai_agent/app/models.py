@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from itertools import pairwise
@@ -182,7 +183,9 @@ class Empty(Model):
 
 
 class SymbolInput(Model):
-    symbol: Symbol = Field(description="Symbol from the APEX instrument catalog.")
+    symbol: Symbol = Field(
+        description="Exact APEX or provider symbol returned by search_symbol."
+    )
     refresh: StrictBool = Field(
         default=False, description="Refresh the AI cache for this request."
     )
@@ -282,6 +285,7 @@ class NewsSearchResult(Model):
 
 
 class Instrument(Upstream):
+    industry: str | None = None
     symbol: Symbol
     name: str
     exchange: str
@@ -290,6 +294,7 @@ class Instrument(Upstream):
 
 
 class SymbolSearch(Model):
+    exchange: str | None = Field(None, min_length=1, max_length=60)
     query: str = Field(min_length=1, max_length=100)
     limit: int = Field(8, ge=1, le=20, strict=True)
 
@@ -440,8 +445,53 @@ class AgentResult(Model):
 
 class ChatRequest(Model):
     message: str = Field(min_length=1, max_length=8000, strict=True)
+    scope: Literal["autonomous", "selected", "watchlist", "custom"] = "autonomous"
     selected_symbol: Symbol | None = None
+    instruments: list[Symbol] = Field(default_factory=list, max_length=100)
     browser_watchlist: list[Symbol] | None = Field(default=None, max_length=100)
+
+    def requested_returns_count(self) -> int | None:
+        if not re.search(r"\breturns?\b", self.message, re.IGNORECASE):
+            return None
+        numbers = [
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+        ]
+        match = re.search(
+            r"\b(\d{1,3}|" + "|".join(numbers) + r")\s+(?:[\w-]+\s+){0,3}"
+            r"(?:companies|stocks|equities|instruments|tickers|firms)\b",
+            self.message.casefold(),
+        )
+        if not match:
+            return None
+        value = match[1]
+        return int(value) if value.isdigit() else numbers.index(value) + 1
+
+    def research_context(self) -> dict:
+        context = {"scope": self.scope}
+        # Hide incidental UI state from every model turn, including synthesis.
+        if self.scope in {"custom", "watchlist"}:
+            context["attached_symbols"] = list(dict.fromkeys(self.instruments))
+        elif self.selected_symbol and (
+            self.scope == "selected"
+            or re.search(
+                r"\b(?:(?:this|current|selected|active|that)(?:\s+\w+)?\s+"
+                r"(?:stock|asset|security|ticker|symbol|company|instrument|equity|chart|one)"
+                r"|(?:compare|analyze|research|of|for) it|its (?:rsi|returns?|price|volatility))\b",
+                self.message,
+                re.IGNORECASE,
+            )
+        ):
+            context["selected_symbol"] = self.selected_symbol
+        return context
 
 
 class ExecutionContext(Model):
@@ -453,6 +503,7 @@ class ExecutionContext(Model):
 
 
 class ExecutionEvent(Model):
+    symbols: list[Symbol] = Field(default_factory=list)
     role: str | None = None
     task: str | None = None
     dependencies: list[UUID] = Field(default_factory=list)
@@ -532,6 +583,8 @@ ReportComponent = Annotated[
 
 
 class ChatResponse(ExecutionView):
+    discovered_symbols: list[Symbol] = Field(default_factory=list)
+    used_symbols: list[Symbol] = Field(default_factory=list)
     components: list[ReportComponent] = Field(default_factory=list)
     analysis: FinalAnalysis | None = None
     errors: list[ToolError] = Field(default_factory=list)

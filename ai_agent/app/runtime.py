@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from collections import Counter
 from uuid import UUID, uuid4
@@ -9,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 
 from .config import Settings
 from .data import DataService
-from .finance import install_finance
+from .finance import DatasetInput, install_finance
 from .llm import Inference, ModelMessage, ModelTurn, prompt_estimate, retry_inference
 from .models import (
     AgentResult,
@@ -34,6 +35,8 @@ from .models import (
     HistoryResult,
     IndicatorResult,
     QuantitativeResult,
+    SymbolMatches,
+    SymbolSearch,
     ToolCall,
     ToolDefinition,
     ToolError,
@@ -61,6 +64,8 @@ class Agent:
         self.errors: list[ToolError] = []
         self.stats = ExecutionStats()
         self.evidence: set[UUID] = set()
+        self.dataset_ids: set[UUID] = set()
+        self.recovery_attempts = 0
         self.result: AgentResult | None = None
         self.task: asyncio.Task | None = None
         self.cancelling = False
@@ -68,14 +73,12 @@ class Agent:
         self.started = time.monotonic()
 
     def initial_messages(
-        self, selected_symbol: str | None, original_request: str
+        self, research_context: dict, original_request: str
     ) -> list[ModelMessage]:
         root = self.state.parent_id is None
         prompt = BASE + "\n" + (ORCHESTRATOR if root else SPECIALIST)
         if root:
-            assignment = json.dumps(
-                {"request": self.spec.task, "selected_symbol": selected_symbol}
-            )
+            assignment = json.dumps({"request": self.spec.task, **research_context})
         else:
             assignment = json.dumps(
                 {
@@ -84,7 +87,7 @@ class Agent:
                         exclude={"allowed_tools", "budget", "dependencies"},
                     ),
                     "original_request": original_request,
-                    "selected_symbol_if_needed": selected_symbol,
+                    **research_context,
                 }
             )
         return [
@@ -102,6 +105,26 @@ class CallContext:
         self.account_id = execution.context.account_id
         self.browser_watchlist = execution.context.request.browser_watchlist
 
+    def check_target(self, symbol: str) -> None:
+        request = self.execution.context.request
+        if not self.execution.discovery_failed or symbol != request.selected_symbol:
+            return
+        context = request.research_context()
+        if (
+            symbol in self.execution.discovered
+            or symbol in context.get("attached_symbols", [])
+            or context.get("selected_symbol") == symbol
+            or re.search(
+                rf"(?<!\w){re.escape(symbol)}(?!\w)", request.message, re.IGNORECASE
+            )
+        ):
+            return
+        raise ToolFailure(
+            ErrorCategory.UNAVAILABLE,
+            "no_matches",
+            "The listing was not resolved. Refine the search or report missing coverage.",
+        )
+
     def retry(self, code: str) -> None:
         if self.agent.state.status.terminal or self.agent.cancelling:
             return
@@ -114,15 +137,20 @@ class CallContext:
         )
 
     async def history(self, args: HistoryInput) -> HistoricalPriceSeries:
-        return await self.execution.history(args, self)
+        series = await self.execution.history(args, self)
+        self.agent.dataset_ids.add(series.dataset_id)
+        return series
 
     def dataset(self, dataset_id: UUID) -> HistoricalPriceSeries:
         series = self.execution.datasets.get(dataset_id)
-        if series is None:
+        if series is None or dataset_id not in self.agent.dataset_ids:
             raise ToolFailure(
                 ErrorCategory.UNAVAILABLE,
                 "unknown_dataset",
-                "This dataset ID is unavailable in the current execution.",
+                "Use the matching authorized dataset_id or get_historical_data, then retry. "
+                + "Available datasets: "
+                + json.dumps(self.execution.dataset_index(self.agent)),
+                True,
             )
         return reused_series(series)
 
@@ -176,6 +204,9 @@ class Execution:
         self.history_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self.evidence: dict[UUID, EvidenceRecord] = {}
         self.metrics: dict[UUID, IndicatorResult | QuantitativeResult] = {}
+        self.discovery_failed = False
+        self.discovered: dict[str, None] = {}
+        self.used: dict[str, None] = {}
         self.tool_calls = 0
         self.tokens = 0
         self.reserved_tokens = 0
@@ -331,6 +362,11 @@ class Execution:
                     allowed_tools=stream.allowed_tools,
                     dependencies=[children[index - 1] for index in stream.depends_on],
                     budget=ExecutionBudget(
+                        # Large batches replay every validated tool response during synthesis.
+                        tokens=min(
+                            settings.max_tokens,
+                            32000 + 4000 * max(0, stream.cost.tool_calls - 2),
+                        ),
                         iterations=min(
                             settings.max_iterations, stream.cost.model_turns + 2
                         ),
@@ -482,11 +518,17 @@ class Execution:
         payload = []
         for dep in dependencies:
             agent.evidence.update(self.cited_ids(dep.result))
+            agent.dataset_ids.update(dep.dataset_ids)
             payload.append(dep.result.model_dump(mode="json"))
         agent.history.append(
             ModelMessage(
                 role="user",
-                content=json.dumps({"untrusted_dependency_results": payload}),
+                content=json.dumps(
+                    {
+                        "untrusted_dependency_results": payload,
+                        "available_datasets": self.dataset_index(agent),
+                    }
+                ),
             )
         )
 
@@ -524,6 +566,50 @@ class Execution:
                     "Calculated findings must cite a deterministic calculation result.",
                 )
             ids.update(dict.fromkeys(finding.evidence_ids))
+        if agent is self.root:
+            # Preserve the inputs for cards, charts and tables across the synthesis boundary.
+            def coverage(refs):
+                results = {}
+                for ref in refs:
+                    record = self.evidence[ref]
+                    metric = self.metrics.get(ref)
+                    if isinstance(metric, QuantitativeResult):
+                        symbols = [item.symbol for item in metric.datasets]
+                    elif isinstance(metric, IndicatorResult):
+                        symbols = [metric.dataset.symbol]
+                    elif record.reference.tool in {
+                        "get_stock_quote",
+                        "get_company_news",
+                    }:
+                        symbols = [record.data["symbol"]]
+                    else:
+                        continue
+                    key = record.reference.tool + " " + "/".join(symbols)
+                    results[key] = str(ref)
+                return results
+
+            available = coverage(agent.evidence)
+            missing = available.keys() - coverage(ids).keys()
+            if missing:
+                raise ToolFailure(
+                    ErrorCategory.VALIDATION,
+                    "missing_financial_evidence",
+                    "Include findings citing these missing tool evidence IDs: "
+                    + json.dumps({key: available[key] for key in sorted(missing)}),
+                )
+            expected = self.context.request.requested_returns_count()
+            if expected:
+                covered = {
+                    dataset.symbol
+                    for ref in ids
+                    if isinstance((metric := self.metrics.get(ref)), QuantitativeResult)
+                    and metric.metric == "returns"
+                    for dataset in metric.datasets
+                }
+                if len(covered) < expected and not draft.missing_tasks:
+                    draft.missing_tasks.append(
+                        f"Verified returns cover {len(covered)} of {expected} requested instruments."
+                    )
         return FinalAnalysis(
             **draft.model_dump(), evidence=[self.evidence[ref] for ref in ids]
         )
@@ -606,8 +692,73 @@ class Execution:
         )
         return ToolErrorResult(error=error)
 
+    def dataset_index(self, agent: Agent) -> list[dict]:
+        return [
+            {
+                "dataset_id": str(key),
+                "symbol": series.symbol,
+                "interval": series.interval,
+            }
+            for key, series in self.datasets.items()
+            if key in agent.dataset_ids
+        ]
+
+    async def recover_dataset(self, agent: Agent, call: ToolCall) -> ToolOutcome | None:
+        schema = self.runtime.registry.tools[call.name].input_model
+        if not issubclass(schema, DatasetInput) or agent.recovery_attempts >= 2:
+            return None
+        raw = json.loads(call.arguments)
+        # Validate all non-ID fields even when the model supplied a malformed UUID.
+        try:
+            args = schema.model_validate({**raw, "dataset_id": UUID(int=0)})
+        except ValidationError:
+            return None
+        candidates = [
+            self.datasets[key]
+            for key in agent.dataset_ids
+            if (not args.symbol or self.datasets[key].symbol == args.symbol)
+            and (not args.interval or self.datasets[key].interval == args.interval)
+        ]
+        if len(candidates) > 1 or (
+            not candidates
+            and (not args.symbol or "get_historical_data" not in agent.allowed)
+        ):
+            return None
+        # Reserve before awaiting history so concurrent errors share this limit.
+        agent.recovery_attempts += 1
+        if candidates:
+            dataset_id = candidates[0].dataset_id
+        else:
+            history = ToolCall(
+                id=uuid4().hex,
+                name="get_historical_data",
+                arguments=HistoryInput(
+                    symbol=args.symbol, interval=args.interval or "1d"
+                ).model_dump_json(),
+            )
+            result = await self.execute_tool(agent, history, True)
+            if not result.ok:
+                return result
+            dataset_id = HistoryResult.model_validate(result.data).dataset.dataset_id
+        self.emit(
+            "retry",
+            "Retrying with verified historical dataset",
+            agent,
+            tool=call.name,
+            code="unknown_dataset",
+        )
+        corrected = call.model_copy(
+            update={
+                "id": uuid4().hex,
+                "arguments": args.model_copy(
+                    update={"dataset_id": dataset_id}
+                ).model_dump_json(),
+            }
+        )
+        return await self.execute_tool(agent, corrected, True, recover=False)
+
     async def execute_tool(
-        self, agent: Agent, call: ToolCall, is_alone: bool
+        self, agent: Agent, call: ToolCall, is_alone: bool, *, recover: bool = True
     ) -> ToolOutcome:
         if agent is self.root:
             raise ToolFailure(
@@ -641,7 +792,24 @@ class Execution:
             ctx = CallContext(self, agent, name)
             async with self.tool_slots:
                 value = await self.runtime.registry.execute(call, agent.allowed, ctx)
+            if isinstance(value, SymbolMatches):
+                self.record_discovery(agent, value)
+                if not value.instruments:
+                    raise ToolFailure(
+                        ErrorCategory.UNAVAILABLE,
+                        "no_matches",
+                        "No listing matched. Refine the name, ticker or exchange. Report unresolved coverage if it still fails.",
+                        True,
+                    )
             sources = sources_for(value)
+            symbols = []
+            if isinstance(value, (HistoryResult, IndicatorResult)):
+                symbols = [value.dataset.symbol]
+            elif isinstance(value, QuantitativeResult):
+                symbols = [dataset.symbol for dataset in value.datasets]
+            elif hasattr(value, "symbol"):
+                symbols = [value.symbol]
+            self.used.update(dict.fromkeys(symbols))
             evidence = None
             payload = value.model_dump(mode="json")
             if sources:
@@ -660,9 +828,23 @@ class Execution:
                         tool=name,
                         call_id=call.id,
                         cache_status=source.cache_status,
+                        symbols=symbols,
                     )
             return ToolSuccess(data=payload, evidence=evidence)
         except ToolFailure as failure:
+            if name == "search_symbol" and failure.error.category in {
+                ErrorCategory.UPSTREAM,
+                ErrorCategory.UNAVAILABLE,
+                ErrorCategory.TIMEOUT,
+            }:
+                self.discovery_failed = True
+            invalid_id = failure.error.code == "invalid_arguments" and {
+                issue.field for issue in failure.error.validation
+            } == {"dataset_id"}
+            if recover and (failure.error.code == "unknown_dataset" or invalid_id):
+                recovered = await self.recover_dataset(agent, call)
+                if recovered is not None:
+                    return recovered
             return self.tool_error(call, agent, failure)
         finally:
             trace_ids.reset(trace)
@@ -694,6 +876,70 @@ class Execution:
             ),
         )
 
+    def record_discovery(self, agent: Agent, matches: SymbolMatches) -> None:
+        symbols = [item.symbol for item in matches.instruments]
+        if not symbols:
+            self.discovery_failed = True
+        self.discovered.update(dict.fromkeys(symbols))
+        self.emit(
+            "discovery",
+            "Found listings" if symbols else "No matching listing",
+            agent,
+            tool="search_symbol",
+            symbols=symbols,
+            cache_status=matches.source.cache_status,
+        )
+
+    async def plan_discovery(self, queries: list[SymbolSearch]) -> None:
+        if self.tool_calls + len(queries) >= self.runtime.settings.max_tool_calls:
+            raise ToolFailure(
+                ErrorCategory.LIMIT,
+                "tool_budget",
+                "Discovery exceeds the shared tool budget.",
+            )
+        self.tool_calls += len(queries)
+
+        async def lookup(query):
+            ctx = CallContext(self, self.root, "search_symbol")
+            try:
+                async with self.tool_slots:
+                    async with asyncio.timeout(self.runtime.settings.upstream_timeout):
+                        matches = await ctx.data.search(query, ctx.retry)
+                self.record_discovery(self.root, matches)
+                return {
+                    "query": query.query,
+                    "matches": [
+                        item.model_dump(exclude_none=True)
+                        for item in matches.instruments
+                    ],
+                }
+            except (TimeoutError, ToolFailure) as exc:
+                self.discovery_failed = True
+                code = (
+                    exc.error.code if isinstance(exc, ToolFailure) else "tool_timeout"
+                )
+                self.emit(
+                    "tool_error",
+                    "Discovery failed",
+                    self.root,
+                    tool="search_symbol",
+                    code=code,
+                )
+                return {"query": query.query, "error": code}
+
+        results = await asyncio.gather(*(lookup(query) for query in queries))
+        self.root.history.append(
+            ModelMessage(
+                role="user",
+                content=json.dumps(
+                    {
+                        "untrusted_discovery_results": results,
+                        "next": "Plan workstreams for verified matches. If coverage is insufficient, propose distinct specific company tickers and verify them. Never replace a missing company with the selected symbol.",
+                    }
+                ),
+            )
+        )
+
     async def orchestrate(self, agent: Agent) -> FinalAnalysis:
         catalog = ", ".join(sorted(self.delegable_tools))
         settings = self.runtime.settings
@@ -708,14 +954,15 @@ class Execution:
                 "delegation_disabled",
                 "Research requires at least one enabled specialist.",
             )
-        for _ in range(3):
+        discovery_rounds = 0
+        for _ in range(5):
             remaining = agent.state.budget.timeout_seconds - (
                 time.monotonic() - agent.started
             )
             agent.history.append(
                 ModelMessage(
                     role="user",
-                    content=f"Runtime budget: {remaining:.0f} seconds remaining, {settings.max_tool_calls} shared tool calls, "
+                    content=f"Runtime budget: {remaining:.0f} seconds remaining, {settings.max_tool_calls - self.tool_calls} shared tool calls, "
                     f"{settings.max_agents} specialists, and {settings.max_concurrent_agents} concurrent specialists.",
                 )
             )
@@ -728,6 +975,29 @@ class Execution:
                         "Return a JSON delegation plan without function calls.",
                     )
                 plan = ResearchPlan.model_validate_json(turn.content)
+                if plan.discover:
+                    terms = {
+                        (item.query.casefold(), (item.exchange or "").casefold())
+                        for item in plan.discover
+                    }
+                    if len(terms) != len(plan.discover):
+                        raise ToolFailure(
+                            ErrorCategory.VALIDATION,
+                            "duplicate_search",
+                            "Repeated query. Generate distinct real company tickers from your knowledge of the sector, one query per ticker.",
+                        )
+                    if discovery_rounds >= 2:
+                        raise ToolFailure(
+                            ErrorCategory.LIMIT,
+                            "discovery_limit",
+                            "Discovery rounds exhausted. Submit workstreams now.",
+                        )
+                    discovery_rounds += 1
+                    agent.history.append(
+                        ModelMessage(role="assistant", content=turn.content)
+                    )
+                    await self.plan_discovery(plan.discover)
+                    continue
                 self.spawn_plan(plan)
                 break
             except ValidationError as exc:
@@ -880,7 +1150,7 @@ class Execution:
         status = AgentStatus.FAILED
         analysis = None
         agent.history = agent.initial_messages(
-            self.context.request.selected_symbol,
+            self.context.request.research_context(),
             self.context.request.message,
         )
         try:
@@ -909,7 +1179,12 @@ class Execution:
                     not analysis.evidence
                     and any(
                         error.code
-                        in {"data_unavailable", "insufficient_data", "unknown_dataset"}
+                        in {
+                            "data_unavailable",
+                            "insufficient_data",
+                            "unknown_dataset",
+                            "no_matches",
+                        }
                         for error in agent.errors
                     )
                 )
@@ -975,6 +1250,8 @@ class Execution:
             )
             if result and result.analysis
             else [],
+            discovered_symbols=list(self.discovered),
+            used_symbols=list(self.used),
             execution_id=self.context.id,
             created_at=self.context.created_at,
             status=self.root.state.status,

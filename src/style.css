@@ -33,7 +33,7 @@ body.researchOn:has(.railFull){overflow:hidden;margin:0}
 #railGrip:hover:after{background:var(--accent)}
 .railTop,.railLine{display:flex;align-items:center;gap:10px;justify-content:space-between}
 .railTop{padding:13px 18px;border-bottom:1px solid var(--border);font-size:16px}
-.railTop svg,#researchInstrument,#researchWelcome small,.railTop button:hover{color:var(--ink)}
+.railTop svg,#researchScope,#researchWelcome small,.railTop button:hover{color:var(--ink)}
 .railTop strong{margin-right:auto}
 .railTop button{font-size:22px;width:34px;height:34px;border-radius:7px;line-height:1}
 .railScroll{flex:1;overflow:auto;overscroll-behavior:contain}
@@ -72,3 +72,16 @@ body.researchOn:has(.railFull){overflow:hidden;margin:0}
 .railChart svg{width:100%;display:block}
 @media(max-width:1050px){body.researchOn main{grid-template-columns:1fr}body.researchOn main>aside{max-height:220px}}
 @media(max-width:800px){body.researchOn{margin:0}#researchDialog{width:100%;z-index:60}#railGrip,#railExpand{display:none}.railInner{padding:15px}}
+
+#researchScope,#instrumentLookup{border:1px solid var(--border);border-radius:7px;background:var(--panel);padding:7px 10px;font-weight:600}
+#instrumentLookup{width:100%;margin-top:8px;font-size:13px;color:var(--text)}
+#contextChips,#runInstruments{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:12px}
+#contextChips{max-height:12vh;overflow:auto}
+#contextChips:not(:empty),#runInstruments:not(:empty){margin-top:9px}
+#researchForm #contextChips button,#runInstruments span{font:600 12px ui-monospace,monospace;color:var(--ink);background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:4px 7px}
+#researchForm #contextChips button:hover,#instrumentMatches button:hover{border-color:var(--ink);color:var(--ink)}
+#instrumentMatches{max-height:17vh;overflow:auto;font-size:12px}
+#researchForm #instrumentMatches button{display:block;background:transparent;text-align:left;width:100%;padding:8px 4px;color:var(--text);border-bottom:1px solid var(--border);border-radius:0}
+#researchForm :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#runInstruments details{flex-basis:100%;margin:0;border:0;color:var(--muted);font-size:12px}
+#researchForm{max-height:64dvh;overflow:auto}

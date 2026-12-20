@@ -1,4 +1,4 @@
-import { ASSETS } from './assets.mjs';
+import { ASSETS, validTicker } from './assets.mjs';
 import { watchlist, storageHealth } from './watchlist.mjs';
 const TIMEFRAMES = {'1m':['1m','1d',60], '5m':['5m','5d',300], '15m':['15m','5d',900], '1h':['60m','1mo',3600], '4h':['60m','3mo',3600], '1d':['1d','6mo',86400]};
 const cache = new Map(), inflight = new Map();
@@ -21,6 +21,94 @@ async function cached(key,ttl,fn) {
   }catch(e){if(prior&&Date.now()-prior.at<86400000)return {...prior.data,cache:'stale',warning:'Refresh failed: '+e.message};throw e;}finally{inflight.delete(key);}})();
   inflight.set(key,p);return p;
 }
+const registry = new Map();
+const byProvider = new Map(Object.values(ASSETS).filter(a=>a.providerSymbol).map(a=>[a.providerSymbol,a]));
+const categories = new Map([
+  ['EQUITY','equities'], ['ETF','equities'], ['INDEX','indices'],
+  ['FUTURE','commodities'], ['CRYPTOCURRENCY','crypto'], ['CURRENCY','forex']
+]);
+function registered(symbol) {
+  if (Object.hasOwn(ASSETS,symbol)) return ASSETS[symbol];
+  const entry = registry.get(symbol);
+  if (entry && entry.expires > Date.now()) return entry.asset;
+}
+
+function catalog() {
+  return [...Object.values(ASSETS), ...Array.from(registry.keys(),registered).filter(Boolean)];
+}
+
+function instrument(row) {
+  const symbol = row?.symbol;
+  const name = row?.longname || row?.shortname;
+  const exchange = row?.exchDisp || row?.exchange;
+  const category = categories.get(row?.quoteType);
+  if (!validTicker(symbol) || !category || row.isYahooFinance === false ||
+      ![name,exchange].every(v=>typeof v==='string' && v.trim() && v.length<=200)) return;
+  // Preserve APEX aliases and never replace a curated mapping with a ticker collision.
+  if (byProvider.has(symbol)) return byProvider.get(symbol);
+  if (Object.hasOwn(ASSETS,symbol)) return;
+  return {symbol,providerSymbol:symbol,category,name,exchange,dynamic:true,
+    exchangeCode:typeof row.exchange==='string' ? row.exchange : undefined,
+    industry:typeof row.industry==='string' ? row.industry.slice(0,150) : undefined};
+}
+
+async function providerSearch(query) {
+  const params = new URLSearchParams({q:query,quotesCount:'20',newsCount:'0'});
+  for (const host of ['query2','query1']) {
+    try {
+      const data = await fetchUpstream('https://'+host+'.finance.yahoo.com/v1/finance/search?'+params,'json',4000);
+      if (!Array.isArray(data.quotes)) throw Error('Invalid search response');
+      return {instruments:data.quotes.slice(0,20).map(instrument).filter(Boolean)};
+    } catch (error) {
+      if (host==='query1') throw error;
+    }
+  }
+}
+
+export async function discover(query,exchange='') {
+  const term = query.trim().toLowerCase();
+  const venue = exchange.trim().toLowerCase();
+  const matches = new Map();
+  function include(asset) {
+    if (venue && ![asset.exchange,asset.exchangeCode].some(v=>v?.toLowerCase()===venue)) return;
+    matches.set(asset.symbol,asset);
+  }
+  let warning;
+  try {
+    const result = await cached('search:'+term,3600000,()=>providerSearch(query.trim()));
+    for (const asset of result.instruments) {
+      if (asset.dynamic) {
+        registry.set(asset.symbol,{asset,expires:Date.now()+3600000});
+        if (registry.size>1000) registry.delete(registry.keys().next().value);
+      }
+      include(asset);
+    }
+    warning=result.warning;
+  } catch {
+    warning='Provider search unavailable. Showing registered matches.';
+  }
+  for (const asset of catalog()) {
+    if (!asset.browseHidden && [asset.name,asset.symbol,asset.exchange,asset.exchangeCode,asset.providerSymbol]
+      .some(field=>field?.toLowerCase().includes(term))) include(asset);
+  }
+  function rank(asset) {
+    if (asset.symbol.toLowerCase()===term) return 0;
+    if (asset.exchange.toLowerCase()===term || asset.exchangeCode?.toLowerCase()===term) return 1;
+    if (asset.name.toLowerCase().startsWith(term) && asset.category==='equities') return 2;
+    return 3;
+  }
+  return {instruments:[...matches.values()].sort((a,b)=>rank(a)-rank(b)).slice(0,20),warning};
+}
+
+async function resolve(symbol) {
+  if (!validTicker(symbol)) return;
+  const known = registered(symbol);
+  if (known) return known;
+  // A Vercel request may land on a different isolate from the original search.
+  const {instruments} = await discover(symbol);
+  return instruments.find(a=>a.symbol===symbol);
+}
+
 function aggregate4h(candles) {
  const out=[]; for(const c of candles){const time=Math.floor(c.time/14400000)*14400000; const p=out.at(-1);
  if(p?.time===time){p.high=Math.max(p.high,c.high);p.low=Math.min(p.low,c.low);p.close=c.close;p.volume=p.volume==null||c.volume==null?null:p.volume+c.volume;}
@@ -55,6 +143,7 @@ async function yahoo(asset,tf,quoteOnly=false) {
   open:quoteOnly?last.open:null,high:quoteOnly?(num(meta.regularMarketDayHigh)??last.high):null,low:quoteOnly?(num(meta.regularMarketDayLow)??last.low):null,volume:quoteOnly?(num(meta.regularMarketVolume)??last.volume):null,interval:tf,candles:quoteOnly?undefined:candles.slice(-150)};
 }
 function twelveMapping(a){
+ if(a.dynamic)return null;
  if(a.category==='equities'){const exch={'NASDAQ':'NASDAQ','NSE':'NSE','BSE':'BSE','TSX':'TSX','LSE':'LSE','XETRA':'XETRA','EURONEXT':'Euronext','JPX':'JPX','TWSE':'TWSE','SSE':'SSE','SZSE':'SZSE'}[a.exchange];return {symbol:a.symbol.split('.')[0],...(exch?{exchange:exch}:{})};}
  if(a.category==='crypto')return {symbol:a.symbol+'/USD'};
  if(a.category==='forex'&&a.symbol.includes('/'))return {symbol:a.symbol};
@@ -182,14 +271,14 @@ async function fredBenchmark(a,tf,quoteOnly,env={}){
  return quoteOrHistory(result,quoteOnly);
 }
 export async function market(symbol,tf,quoteOnly,env={}){
- const a=ASSETS[symbol];if(!Object.hasOwn(ASSETS,symbol))throw Error('Unknown symbol');
+ const a=await resolve(symbol);if(!a)throw Error('Unknown symbol');
  if(a.dataKind==='monthly_benchmark')return fredBenchmark(a,tf,quoteOnly,env);
  if(!TIMEFRAMES[tf])throw Error('Unsupported interval');
  return cached((env.TWELVE_DATA_API_KEY?'td:':'public:')+symbol+':'+tf+':'+quoteOnly,quoteOnly?120000:60000,async()=>{
   let err;
   if(env.TWELVE_DATA_API_KEY && twelveMapping(a)){try{return await twelve(a,tf,quoteOnly,env.TWELVE_DATA_API_KEY);}catch(e){err=e;}}
   try{return await yahoo(a,tf,quoteOnly);}catch(e){err=e;}
-  if(a.category==='crypto')try{return await coinbase(a,tf,quoteOnly);}catch(e){err=e;}
+  if(a.category==='crypto'&&!a.dynamic)try{return await coinbase(a,tf,quoteOnly);}catch(e){err=e;}
   throw err;
  });
 }
@@ -229,7 +318,7 @@ async function putNewsSnapshot(env,symbol,d){
  if(!env.DB)return;try{await env.DB.prepare('INSERT INTO apex_news_cache (symbol,retrieved_at,payload) VALUES (?,?,?) ON CONFLICT(symbol) DO UPDATE SET retrieved_at=excluded.retrieved_at,payload=excluded.payload').bind(symbol,Date.now(),JSON.stringify(d)).run();}catch{}
 }
 export async function news(symbol,env={}){
- const a=ASSETS[symbol];if(!Object.hasOwn(ASSETS,symbol))throw Error('Unknown symbol');
+ const a=await resolve(symbol);if(!a)throw Error('Unknown symbol');
  const key='news-v2:'+symbol;
  // Persist successful, timestamped snapshots across worker isolates; don't store synthetic headlines.
  const prior=await getNewsSnapshot(env,symbol);
@@ -266,25 +355,32 @@ export function indicators(candles){
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'}});
 export async function api(request,env={}){
  const u=new URL(request.url),parts=u.pathname.split('/').filter(Boolean);
- if(u.pathname==='/api/v1/watchlist')return watchlist(request,env);
+ if(u.pathname==='/api/v1/watchlist')return watchlist(request,env,resolve);
  if(request.method!=='GET')return json({error:'Method not allowed'},405);
  const fredRefreshAuthorized=fredOwner(request,env);
  const marketEnv=fredRefreshAuthorized?env:{...env,FRED_API_KEY:undefined,FRED_OWNER_EMAIL:undefined};
  if(u.pathname==='/api/v1/health')return json({status:'ok',provider:env.TWELVE_DATA_API_KEY?'Twelve Data + public fallback':'Public feeds',fredApiConfigured:!!env.FRED_API_KEY,fredRefreshAuthorized,watchlistStorage:await storageHealth(env),note:'Health checks the application, not upstream availability.'});
- if(u.pathname==='/api/v1/instruments')return json({instruments:Object.values(ASSETS)});
+ if(u.pathname==='/api/v1/instruments'){
+  const query=u.searchParams.get('q')?.trim(), exchange=u.searchParams.get('exchange')?.trim() || '';
+  if(query===undefined && !exchange)return json({instruments:catalog()});
+  if((!query && !exchange) || query?.length>100 || exchange.length>60)return json({error:'Invalid search'},400);
+  const result=await discover(query||exchange,exchange);
+  return json(result,result.warning && !result.instruments.length ? 503 : 200);
+ }
  if(u.pathname==='/api/v1/market/quotes'){
   const symbols=[...new Set((u.searchParams.get('symbols')||'').split(',').filter(Boolean))];
-  if(!symbols.length||symbols.length>8||symbols.some(s=>!Object.hasOwn(ASSETS,s)))return json({error:'Supply 1–8 supported symbols'},400);
+  if(!symbols.length||symbols.length>8||!(await Promise.all(symbols.map(resolve))).every(Boolean))return json({error:'Supply 1–8 supported symbols'},400);
   const quotes=await Promise.all(symbols.map(async symbol=>{try{return await market(symbol,'1d',true,marketEnv);}catch(e){return {symbol,error:e.message};}}));
   return json({quotes});
  }
  const kind=parts[2], symbol=u.searchParams.get('symbol')||'';
- if(!Object.hasOwn(ASSETS,symbol))return json({error:'Unknown or missing symbol'},400);
+ const asset=await resolve(symbol);
+ if(!asset)return json({error:'Unknown or missing symbol'},400);
  try{
   if(kind==='news')return json(await news(symbol,env));
   if(kind==='market'&&parts[3]==='quote')return json(await market(symbol,'1d',true,marketEnv));
   if(kind==='market'&&['history','indicators'].includes(parts[3])){
-    const interval=u.searchParams.get('interval')||'1d';const monthly=ASSETS[symbol].dataKind==='monthly_benchmark';
+    const interval=u.searchParams.get('interval')||'1d';const monthly=asset.dataKind==='monthly_benchmark';
     if(monthly?interval!=='1mo':!TIMEFRAMES[interval])return json({error:monthly?'Monthly benchmark only (1mo); no OHLC data':'Invalid interval'},400);
     const data=await market(symbol,interval,false,marketEnv);
     if(monthly)return parts[3]==='indicators'?json({error:'OHLC indicators unavailable for monthly benchmark'},400):json(data);

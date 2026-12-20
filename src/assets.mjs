@@ -525,3 +525,7 @@ export const ASSETS = {
     "providerSymbol": "^NDX"
   }
 };
+
+export function validTicker(symbol) {
+  return typeof symbol === 'string' && /^[A-Z0-9^][A-Z0-9_.^/=-]{0,23}$/.test(symbol);
+}
